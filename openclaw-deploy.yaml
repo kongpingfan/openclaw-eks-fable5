@@ -1,0 +1,91 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openclaw
+  namespace: openclaw
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate          # PVC 是 RWO，滚动更新会新旧 Pod 抢挂卷；Recreate 先停旧再起新
+  selector:
+    matchLabels: { app: openclaw }
+  template:
+    metadata:
+      labels: { app: openclaw }
+    spec:
+      serviceAccountName: openclaw-sa   # ← IRSA SA
+      containers:
+        # ---- 边车：Fable 5 SigV4 代理（Mantle 在 us-east-1）----
+        # 无镜像方案：python:3.12-slim 启动时 pip 装依赖，app.py 由 ConfigMap 挂入
+        - name: fable5-proxy
+          image: python:3.12-slim
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              pip install --no-cache-dir 'anthropic[bedrock]==0.116.0' 'fastapi==0.115.6' 'uvicorn[standard]==0.34.0'
+              exec uvicorn app:app --host 0.0.0.0 --port 8080
+          workingDir: /srv
+          ports:
+            - containerPort: 8080
+          env:
+            - name: AWS_REGION
+              value: us-east-1              # ← Fable 5 Mantle 只在 us-east-1
+            - name: MANTLE_MODEL
+              value: anthropic.claude-fable-5
+            # 注意：绝不能设 AWS_BEARER_TOKEN_BEDROCK，哪怕空字符串。
+            # SDK 见到该变量就会构造 `Authorization: Bearer <空>` 非法头，
+            # 导致 SigV4 不生效（LocalProtocolError: Illegal header value 'Bearer ')。
+            # 不设 = 走 AWS SDK 凭据链 = IRSA SigV4。
+          volumeMounts:
+            - name: proxy-src
+              mountPath: /srv
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 30
+          resources:
+            requests: { cpu: "100m", memory: "256Mi" }
+            limits:   { cpu: "500m", memory: "512Mi" }
+        # ---- 主容器：OpenClaw gateway ----
+        - name: openclaw
+          image: node:24-slim
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              npm install -g openclaw@latest
+              mkdir -p /root/.openclaw
+              cp /config/openclaw.json /root/.openclaw/openclaw.json
+              until node -e "fetch('http://localhost:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" 2>/dev/null; do
+                echo "waiting for fable5-proxy..."; sleep 2;
+              done
+              exec openclaw gateway
+          env:
+            - name: AWS_REGION
+              value: us-east-1
+            - name: PROXY_DUMMY_KEY
+              value: "not-used-by-proxy"
+            - name: TELEGRAM_BOT_TOKEN
+              valueFrom:
+                secretKeyRef: { name: openclaw-secrets, key: TELEGRAM_BOT_TOKEN }
+            - name: OPENCLAW_GATEWAY_TOKEN
+              valueFrom:
+                secretKeyRef: { name: openclaw-secrets, key: OPENCLAW_GATEWAY_TOKEN }
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: state
+              mountPath: /root/.openclaw
+          resources:
+            requests: { cpu: "250m", memory: "512Mi" }
+            limits:   { cpu: "1",    memory: "1Gi" }
+      volumes:
+        - name: config
+          configMap: { name: openclaw-config }
+        - name: proxy-src
+          configMap: { name: fable5-proxy-src }
+        - name: state
+          persistentVolumeClaim:
+            claimName: openclaw-state

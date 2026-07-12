@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openclaw-config
+  namespace: openclaw
+data:
+  openclaw.json: |
+    {
+      "gateway": { "mode": "local" },
+      "channels": { "telegram": { "enabled": true } },
+      "models": {
+        "providers": {
+          "fable5-mantle": {
+            "baseUrl": "http://localhost:8080/v1",
+            "api": "anthropic-messages",
+            "auth": "api-key",
+            "apiKey": "env:PROXY_DUMMY_KEY",
+            "models": [
+              {
+                "id": "anthropic.claude-fable-5",
+                "name": "Claude Fable 5",
+                "api": "anthropic-messages",
+                "reasoning": true,
+                "input": ["text"],
+                "contextWindow": 200000,
+                "maxTokens": 8192
+              }
+            ]
+          }
+        }
+      },
+      "agents": {
+        "defaults": {
+          "model": { "primary": "fable5-mantle/anthropic.claude-fable-5" }
+        }
+      }
+    }

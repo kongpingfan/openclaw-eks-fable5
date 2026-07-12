@@ -1,0 +1,21 @@
+# 绝不上传任何密钥 / Secret
+*secret*.yaml
+*secret*.yml
+*-secrets.yaml
+secrets.*
+*.env
+.env*
+# 生成的 Telegram Secret（万一有人本地生成）
+openclaw-secrets.yaml
+
+# 本地凭据 / AWS
+*.pem
+*.key
+credentials
+.aws/
+
+# 常规
+.DS_Store
+__pycache__/
+*.pyc
+*.log
